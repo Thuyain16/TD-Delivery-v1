@@ -2567,122 +2567,172 @@
         // ==========================================
         // REALTIME FIREBASE LISTENERS
         // ==========================================
-        function attachFirebaseRealtimeListeners() {
-            if (!db) return;
+        const FB_PROXY_URL = '/api/fb';
+        let isApplyingCloudSnapshot = false;
+        let isCloudConnected = false;
+        let fbPollTimer = null;
+        let lastSnapshots = {};
 
-            db.ref('config').on('value', (snap) => {
-                const val = snap.val();
-                if (!val) return;
-                isApplyingCloudSnapshot = true;
-                appConfig = mergeConfigData(val);
-                localStorage.setItem(CONFIG_STORAGE_KEY, JSON.stringify(appConfig));
-                isApplyingCloudSnapshot = false;
-                renderOperatingHoursUI(); updateThonebaneHomeButtonUI(); renderDynamicRatesAndRules();
-                renderGrabSuggestedPlaces(); renderPickerWardChips(); recalculateBikeFare(); updateCustomFeeDisplay();
-                if (!document.getElementById('food-cart-panel').classList.contains('hidden')) recalculateFoodCartTotals();
-            });
-
-            db.ref('posters').on('value', (snap) => {
-                const val = snap.val();
-                const list = Array.isArray(val) ? val : (val && typeof val === 'object' ? Object.values(val) : []);
-                isApplyingCloudSnapshot = true;
-                promoPosters = list;
-                localStorage.setItem(PROMO_POSTERS_KEY, JSON.stringify(promoPosters));
-                isApplyingCloudSnapshot = false;
-                renderHomePromoPosters();
-                if (!document.getElementById('admin-view-posters').classList.contains('hidden')) renderAdminPromoPostersList();
-            });
-
-            db.ref('boundaries').on('value', (snap) => {
-                const val = snap.val();
-                if (!val) return;
-                isApplyingCloudSnapshot = true;
-                HSIPAW_BOUNDARY_POLYGONS = normalizeBoundaryData(val);
-                localStorage.setItem(BOUNDARIES_STORAGE_KEY, JSON.stringify(HSIPAW_BOUNDARY_POLYGONS));
-                isApplyingCloudSnapshot = false;
-                if (pickerLeafletMap) renderWardOverlaysOnPickerMap();
-                if (routeLeafletMap) renderWardOverlaysOnRouteMap();
-                if (!document.getElementById('admin-view-boundary').classList.contains('hidden')) {
-                    initDraftBoundaryPointsFromCurrent(); renderAdminBoundaryCanvas(); renderAdminSavedLinesList();
-                }
-                recalculateBikeFare(); updateCustomFeeDisplay();
-            });
-
-            db.ref('hotlines').on('value', (snap) => {
-                const val = snap.val();
-                if (!val) return;
-                const list = Array.isArray(val) ? val : (val && typeof val === 'object' ? Object.values(val) : []);
-                isApplyingCloudSnapshot = true;
-                adminHotlines = normalizeHotlines(list);
-                localStorage.setItem(HOTLINES_STORAGE_KEY, JSON.stringify(adminHotlines));
-                isApplyingCloudSnapshot = false;
-                renderAdminHotlinesUI();
-            });
-
-            db.ref('shops').on('value', (snap) => {
-                const val = snap.val();
-                const list = Array.isArray(val) ? val : (val && typeof val === 'object' ? Object.values(val) : []);
-                list.forEach(s => { if (!Array.isArray(s.items)) s.items = []; if (!Array.isArray(s.ratings)) s.ratings = []; });
-                isApplyingCloudSnapshot = true;
-                allShops = list;
-                localStorage.setItem(SHOPS_STORAGE_KEY, JSON.stringify(allShops));
-                isApplyingCloudSnapshot = false;
-                if (!document.getElementById('view-food').classList.contains('hidden')) renderFoodFeed();
-                if (!document.getElementById('view-shop-storefront').classList.contains('hidden')) renderShopStorefrontView();
-                if (!document.getElementById('view-shop-manager').classList.contains('hidden')) renderMerchantManagerUI();
-            });
-
-            db.ref('riders').on('value', (snap) => {
-                const val = snap.val();
-                const list = Array.isArray(val) ? val : (val && typeof val === 'object' ? Object.values(val) : []);
-                isApplyingCloudSnapshot = true;
-                allRiders = list;
-                localStorage.setItem(RIDERS_STORAGE_KEY, JSON.stringify(allRiders));
-                isApplyingCloudSnapshot = false;
-                updateRiderHeaderOrderBadge();
-                if (!document.getElementById('rider-screen').classList.contains('hidden')) renderRiderPortalState();
-                if (!document.getElementById('admin-view-staff').classList.contains('hidden')) renderAdminStaffList();
-            });
-
-            db.ref('orders').on('value', (snap) => {
-                const val = snap.val();
-                const list = Array.isArray(val) ? val : (val && typeof val === 'object' ? Object.values(val) : []);
-                list.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-                list.forEach(o => { if (!Array.isArray(o.messages)) o.messages = []; });
-
-                const brandNewPending = list.filter(o => !notifiedOrderIds.has(o.id) && o.status === 'Pending' && !o.assignedRiderId);
-                isApplyingCloudSnapshot = true;
-                allOrders = list;
-                localStorage.setItem(ORDERS_STORAGE_KEY, JSON.stringify(allOrders));
-                lastKnownOrderCount = allOrders.length;
-                isApplyingCloudSnapshot = false;
-
-                if (brandNewPending.length > 0) {
-                    triggerOrderNotification(brandNewPending[0]);
-                    brandNewPending.forEach(o => notifiedOrderIds.add(o.id));
-                } else {
-                    list.forEach(o => notifiedOrderIds.add(o.id));
-                }
-
-                refreshVisibleScreens();
-                if (activeChatOrderId) {
-                    const curOrder = allOrders.find(o => o.id === activeChatOrderId);
-                    if (curOrder && !document.getElementById('chat-modal').classList.contains('hidden')) renderChatMessages(curOrder);
-                }
-            });
-
-            db.ref('supportChats').on('value', (snap) => {
-                const val = snap.val();
-                const list = Array.isArray(val) ? val : (val && typeof val === 'object' ? Object.values(val) : []);
-                list.forEach(t => { if (!Array.isArray(t.messages)) t.messages = []; });
-                isApplyingCloudSnapshot = true;
-                supportChats = list;
-                localStorage.setItem(SUPPORT_CHATS_KEY, JSON.stringify(supportChats));
-                isApplyingCloudSnapshot = false;
-                if (!document.getElementById('support-chat-modal').classList.contains('hidden')) renderSupportMessages();
-                if (!document.getElementById('admin-view-support').classList.contains('hidden')) renderAdminSupportThreads();
-            });
+        function updateCloudSyncBadge(connected) {
+            isCloudConnected = !!connected;
+            const pill = document.getElementById('cloud-sync-pill');
+            if (!pill) return;
+            if (isCloudConnected) {
+                pill.textContent = "● Cloud Sync";
+                pill.className = "text-[9px] font-extrabold px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700 truncate";
+            } else {
+                pill.textContent = "● Offline Cache";
+                pill.className = "text-[9px] font-extrabold px-1.5 py-0.5 rounded bg-amber-100 text-amber-700 truncate";
+            }
         }
+
+        async function proxyGet(path) {
+            const cleanPath = String(path || '').replace(/^\/+|\/+$/g, '');
+            const res = await fetch(`${FB_PROXY_URL}?path=${encodeURIComponent(cleanPath)}`, {
+                method: 'GET',
+                cache: 'no-store'
+            });
+            if (!res.ok) throw new Error(`GET ${cleanPath} failed: ${res.status}`);
+            return await res.json();
+        }
+
+        async function proxyPut(path, data) {
+            const cleanPath = String(path || '').replace(/^\/+|\/+$/g, '');
+            const res = await fetch(`${FB_PROXY_URL}?path=${encodeURIComponent(cleanPath)}`, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(data === undefined ? null : data)
+            });
+            if (!res.ok) throw new Error(`PUT ${cleanPath} failed: ${res.status}`);
+            return await res.json();
+        }
+
+        function cloudSet(path, data) {
+            if (isApplyingCloudSnapshot) return;
+            proxyPut(path, data)
+                .then(() => updateCloudSyncBadge(true))
+                .catch(err => {
+                    console.warn("Proxy write error:", path, err);
+                    updateCloudSyncBadge(false);
+                });
+        }
+
+        function applyRemotePathData(path, val) {
+            isApplyingCloudSnapshot = true;
+            try {
+                if (path === 'config' && val) {
+                    appConfig = mergeConfigData(val);
+                    localStorage.setItem(CONFIG_STORAGE_KEY, JSON.stringify(appConfig));
+                    renderOperatingHoursUI();
+                    updateThonebaneHomeButtonUI();
+                    renderDynamicRatesAndRules();
+                    renderGrabSuggestedPlaces();
+                    renderPickerWardChips();
+                    recalculateBikeFare();
+                    updateCustomFeeDisplay();
+                    if (!document.getElementById('food-cart-panel').classList.contains('hidden')) recalculateFoodCartTotals();
+                } else if (path === 'posters') {
+                    const list = Array.isArray(val) ? val : (val && typeof val === 'object' ? Object.values(val) : []);
+                    promoPosters = list;
+                    localStorage.setItem(PROMO_POSTERS_KEY, JSON.stringify(promoPosters));
+                    renderHomePromoPosters();
+                    if (!document.getElementById('admin-view-posters').classList.contains('hidden')) renderAdminPromoPostersList();
+                } else if (path === 'boundaries' && val) {
+                    HSIPAW_BOUNDARY_POLYGONS = normalizeBoundaryData(val);
+                    localStorage.setItem(BOUNDARIES_STORAGE_KEY, JSON.stringify(HSIPAW_BOUNDARY_POLYGONS));
+                    if (pickerLeafletMap) renderWardOverlaysOnPickerMap();
+                    if (routeLeafletMap) renderWardOverlaysOnRouteMap();
+                    if (!document.getElementById('admin-view-boundary').classList.contains('hidden')) {
+                        initDraftBoundaryPointsFromCurrent();
+                        renderAdminBoundaryCanvas();
+                        renderAdminSavedLinesList();
+                    }
+                    recalculateBikeFare();
+                    updateCustomFeeDisplay();
+                } else if (path === 'hotlines' && val) {
+                    const list = Array.isArray(val) ? val : (val && typeof val === 'object' ? Object.values(val) : []);
+                    adminHotlines = normalizeHotlines(list);
+                    localStorage.setItem(HOTLINES_STORAGE_KEY, JSON.stringify(adminHotlines));
+                    renderAdminHotlinesUI();
+                } else if (path === 'shops') {
+                    const list = Array.isArray(val) ? val : (val && typeof val === 'object' ? Object.values(val) : []);
+                    list.forEach(s => {
+                        if (!Array.isArray(s.items)) s.items = [];
+                        if (!Array.isArray(s.ratings)) s.ratings = [];
+                    });
+                    allShops = list;
+                    localStorage.setItem(SHOPS_STORAGE_KEY, JSON.stringify(allShops));
+                    if (!document.getElementById('view-food').classList.contains('hidden')) renderFoodFeed();
+                    if (!document.getElementById('view-shop-storefront').classList.contains('hidden')) renderShopStorefrontView();
+                    if (!document.getElementById('view-shop-manager').classList.contains('hidden')) renderMerchantManagerUI();
+                } else if (path === 'riders') {
+                    const list = Array.isArray(val) ? val : (val && typeof val === 'object' ? Object.values(val) : []);
+                    allRiders = list;
+                    localStorage.setItem(RIDERS_STORAGE_KEY, JSON.stringify(allRiders));
+                    updateRiderHeaderOrderBadge();
+                    if (!document.getElementById('rider-screen').classList.contains('hidden')) renderRiderPortalState();
+                    if (!document.getElementById('admin-view-staff').classList.contains('hidden')) renderAdminStaffList();
+                } else if (path === 'orders') {
+                    const list = Array.isArray(val) ? val : (val && typeof val === 'object' ? Object.values(val) : []);
+                    list.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+                    list.forEach(o => { if (!Array.isArray(o.messages)) o.messages = []; });
+
+                    const brandNewPending = list.filter(o => !notifiedOrderIds.has(o.id) && o.status === 'Pending' && !o.assignedRiderId);
+                    allOrders = list;
+                    localStorage.setItem(ORDERS_STORAGE_KEY, JSON.stringify(allOrders));
+                    lastKnownOrderCount = allOrders.length;
+
+                    if (brandNewPending.length > 0) {
+                        triggerOrderNotification(brandNewPending[0]);
+                        brandNewPending.forEach(o => notifiedOrderIds.add(o.id));
+                    } else {
+                        list.forEach(o => notifiedOrderIds.add(o.id));
+                    }
+
+                    refreshVisibleScreens();
+                    if (activeChatOrderId) {
+                        const curOrder = allOrders.find(o => o.id === activeChatOrderId);
+                        if (curOrder && !document.getElementById('chat-modal').classList.contains('hidden')) renderChatMessages(curOrder);
+                    }
+                } else if (path === 'supportChats') {
+                    const list = Array.isArray(val) ? val : (val && typeof val === 'object' ? Object.values(val) : []);
+                    list.forEach(t => { if (!Array.isArray(t.messages)) t.messages = []; });
+                    supportChats = list;
+                    localStorage.setItem(SUPPORT_CHATS_KEY, JSON.stringify(supportChats));
+                    if (!document.getElementById('support-chat-modal').classList.contains('hidden')) renderSupportMessages();
+                    if (!document.getElementById('admin-view-support').classList.contains('hidden')) renderAdminSupportThreads();
+                }
+            } finally {
+                isApplyingCloudSnapshot = false;
+            }
+        }
+
+        async function pollAllProxyPaths() {
+            const paths = ['config', 'posters', 'boundaries', 'hotlines', 'shops', 'riders', 'orders', 'supportChats'];
+            let anySuccess = false;
+
+            for (const path of paths) {
+                try {
+                    const val = await proxyGet(path);
+                    anySuccess = true;
+                    const serialized = JSON.stringify(val);
+                    if (lastSnapshots[path] !== serialized) {
+                        lastSnapshots[path] = serialized;
+                        applyRemotePathData(path, val);
+                    }
+                } catch (err) {
+                    console.warn("Proxy poll failed:", path, err);
+                }
+            }
+            updateCloudSyncBadge(anySuccess);
+        }
+
+        function attachFirebaseRealtimeListeners() {
+            pollAllProxyPaths();
+            if (fbPollTimer) clearInterval(fbPollTimer);
+            fbPollTimer = setInterval(pollAllProxyPaths, 4000);
+        }
+
 
         window.addEventListener('storage', (e) => {
             if (e.key === ORDERS_STORAGE_KEY) {
